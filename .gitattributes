@@ -1,0 +1,2 @@
+# cmd.exe misreads labels in files with LF line ends. Keep the bytes exactly as committed.
+*.cmd -text

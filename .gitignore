@@ -1,0 +1,7 @@
+BootFix-runs/
+*.log
+*.bak
+*.tmp
+Thumbs.db
+desktop.ini
+dist/

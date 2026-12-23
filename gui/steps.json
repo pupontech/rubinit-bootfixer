@@ -1,0 +1,242 @@
+{
+  "SchemaVersion": 2,
+  "Note": "The single list of steps. The window (Start-Gui.ps1) and the text mode (engine\\Run-Console.ps1) both run it. It only names scripts and arguments; the logic is in engine\\BootFix.Core.psm1.",
+  "Tool": {
+    "Title": "Rubinit BootFixer",
+    "RequireAdmin": true,
+    "RunRootBase": "",
+    "VersionFile": "",
+    "Footer": "BitLocker keys: never type one here. Unlock a drive yourself in a command prompt.",
+    "DoneText": "Finished.",
+    "LockedText": "A step that can change this PC is running. Closing now can leave it half changed. Wait for this step to finish."
+  },
+  "Modes": {
+    "Diagnose": {
+      "Phase": "DIAGNOSE", "RunRoot": "none",
+      "Label": "Diagnose only",
+      "Description": "Looks for boot problems and writes a report. Changes no settings and repairs nothing."
+    },
+    "Boot": {
+      "Phase": "BOOT", "RunRoot": "none",
+      "Label": "Boot repair",
+      "Description": "Checks, then offers to rebuild boot files and fix boot flags where the check found a problem. You approve each change."
+    },
+    "Full": {
+      "Phase": "FULL", "RunRoot": "none",
+      "Label": "Full repair",
+      "Description": "Boot repair, plus half-installed updates, storage drivers, system files and a disk check. You approve each change."
+    }
+  },
+  "Asks": {
+    "BootOptions": {
+      "Title": "Boot files",
+      "Message": "Boot files are rebuilt when the check found a problem with them. You see the exact commands and confirm before anything runs.",
+      "Checks": [ { "Key": "RebuildAnyway", "Text": "Offer the rebuild even if the check found nothing wrong", "Checked": false } ],
+      "AcceptText": "Continue"
+    },
+    "StorageOptions": {
+      "Title": "Storage drivers",
+      "Message": "For a Windows that stops with INACCESSIBLE_BOOT_DEVICE (0x7B), most often after the disk controller was switched between RAID/VMD and AHCI.\r\n\r\nLeave the box empty unless you have an unpacked driver (.inf files) to add.",
+      "Input": { "Key": "DriverFolder", "Label": "Driver folder (optional)", "Default": "" },
+      "Sets": "DoStorage", "Default": false,
+      "AcceptText": "Check storage drivers", "RefuseText": "Skip"
+    },
+    "FileOptions": {
+      "Title": "System files",
+      "Message": "Repair is offered when a file Windows needs to start is missing. A full check can take an hour.\r\n\r\nThe source is a Windows folder of the same version, or wim:<path>\\install.wim:<index>.",
+      "Checks": [
+        { "Key": "FilesAnyway", "Text": "Offer a full system file check (sfc)", "Checked": false },
+        { "Key": "RestoreHealth", "Text": "Repair the component store first (DISM RestoreHealth)", "Checked": false, "DependsOn": "FilesAnyway" }
+      ],
+      "Input": { "Key": "Source", "Label": "Repair source for DISM (needed in the recovery environment)", "Default": "" },
+      "AcceptText": "Continue"
+    },
+    "DiskOptions": {
+      "Title": "Disk check",
+      "Message": "A disk check is offered when Windows has marked the drive for one. It can take hours on a large or failing disk.",
+      "Checks": [ { "Key": "DiskAnyway", "Text": "Offer a disk check even if the drive is not marked", "Checked": false } ],
+      "AcceptText": "Continue"
+    }
+  },
+  "Prompts": [
+    {
+      "Id": "ChooseWindows",
+      "Needles": ["Number of the Windows to work on (0 = cancel):"],
+      "Scripts": ["engine\\Step-Diagnose.ps1"],
+      "Title": "Which Windows?",
+      "Message": "More than one Windows was found. Type the number of the one to work on.",
+      "DetailLines": 10, "Input": true,
+      "Buttons": [ { "Text": "Use this number", "Send": "{Typed}" }, { "Text": "Cancel", "Send": "0" } ],
+      "Refuse": "0"
+    },
+    {
+      "Id": "ApproveRebuild",
+      "Needles": ["Type REBUILD to run these commands, or press Enter to cancel:"],
+      "Scripts": ["engine\\Step-RebuildBoot.ps1"],
+      "Title": "Rebuild the boot files?",
+      "Message": "The commands below will run. The current boot configuration is backed up first.\r\n\r\nType REBUILD to confirm.",
+      "DetailLines": 24, "TypeWord": "REBUILD",
+      "Buttons": [ { "Text": "Rebuild", "Send": "{Typed}", "NeedsWord": true }, { "Text": "Do not change anything", "Send": "" } ],
+      "Refuse": "", "Lock": true
+    },
+    {
+      "Id": "ApproveFlags",
+      "Needles": ["Type CHANGE to run these commands, or press Enter to cancel:"],
+      "Scripts": ["engine\\Step-FixBootFlags.ps1"],
+      "Title": "Change the boot flags?",
+      "Message": "The commands below will run. The current boot configuration is backed up first.\r\n\r\nType CHANGE to confirm.",
+      "DetailLines": 24, "TypeWord": "CHANGE",
+      "Buttons": [ { "Text": "Change", "Send": "{Typed}", "NeedsWord": true }, { "Text": "Do not change anything", "Send": "" } ],
+      "Refuse": "", "Lock": true
+    },
+    {
+      "Id": "ApproveRevert",
+      "Needles": ["Type REVERT to run these commands, or press Enter to cancel:"],
+      "Scripts": ["engine\\Step-RevertUpdates.ps1"],
+      "Title": "Undo the half-installed update?",
+      "Message": "The commands below will run. The update is undone at the next start of Windows.\r\n\r\nType REVERT to confirm.",
+      "DetailLines": 24, "TypeWord": "REVERT",
+      "Buttons": [ { "Text": "Undo the update", "Send": "{Typed}", "NeedsWord": true }, { "Text": "Do not change anything", "Send": "" } ],
+      "Refuse": "", "Lock": true
+    },
+    {
+      "Id": "ApproveDrivers",
+      "Needles": ["Type DRIVERS to run these commands, or press Enter to cancel:"],
+      "Scripts": ["engine\\Step-StorageDrivers.ps1"],
+      "Title": "Change the storage drivers?",
+      "Message": "The commands below will run. The registry file they change is backed up first.\r\n\r\nType DRIVERS to confirm.",
+      "DetailLines": 24, "TypeWord": "DRIVERS",
+      "Buttons": [ { "Text": "Change drivers", "Send": "{Typed}", "NeedsWord": true }, { "Text": "Do not change anything", "Send": "" } ],
+      "Refuse": "", "Lock": true
+    },
+    {
+      "Id": "ApproveFiles",
+      "Needles": ["Type REPAIR to run these commands, or press Enter to cancel:"],
+      "Scripts": ["engine\\Step-SystemFiles.ps1"],
+      "Title": "Repair system files?",
+      "Message": "The commands below will run. They can take an hour and must not be interrupted.\r\n\r\nType REPAIR to confirm.",
+      "DetailLines": 24, "TypeWord": "REPAIR",
+      "Buttons": [ { "Text": "Repair", "Send": "{Typed}", "NeedsWord": true }, { "Text": "Do not change anything", "Send": "" } ],
+      "Refuse": "", "Lock": true
+    },
+    {
+      "Id": "ApproveDiskCheck",
+      "Needles": ["Type CHECK to run these commands, or press Enter to cancel:"],
+      "Scripts": ["engine\\Step-CheckDisk.ps1"],
+      "Title": "Check the disk?",
+      "Message": "The command below will run. It has no undo and must not be interrupted.\r\n\r\nType CHECK to confirm.",
+      "DetailLines": 24, "TypeWord": "CHECK",
+      "Buttons": [ { "Text": "Check the disk", "Send": "{Typed}", "NeedsWord": true }, { "Text": "Do not change anything", "Send": "" } ],
+      "Refuse": "", "Lock": true
+    }
+  ],
+  "Steps": [
+    {
+      "Id": "1", "Title": "Diagnose", "Destructive": true,
+      "Calls": [
+        { "Script": "engine\\Step-Diagnose.ps1", "Prompts": ["ChooseWindows"],
+          "Capture": [ { "Var": "RunDir", "Pattern": "^RUNFOLDER: (.+)$" }, { "Var": "Target", "Pattern": "^TARGET: ([A-Z])$" } ],
+          "OnNonZero": "Stop", "StopMessage": "The check failed. Nothing else will run.",
+          "RequireOutput": "{Var:RunDir}\\findings.json",
+          "ExitCodes": {
+            "3": { "Status": "Warn", "Message": "Cancelled. No Windows was chosen.", "Stop": true, "Counts": false },
+            "10": { "Status": "Alert", "Message": "Problems found. See the report.", "Counts": false }
+          },
+          "After": "AdoptRunFolder" }
+      ]
+    },
+    {
+      "Id": "2", "Title": "Rebuild boot files", "Destructive": true, "Phases": ["BOOT", "FULL"],
+      "Calls": [
+        { "Script": "engine\\Step-RebuildBoot.ps1",
+          "Args": ["-Target", "{Var:Target}", "-RunDir", "{RunRoot}", { "When": ["Answer:RebuildAnyway"], "Args": ["-Anyway"] }],
+          "Ask": "BootOptions", "Prompts": ["ApproveRebuild"], "When": ["Var:Target"], "SkipText": "No Windows to repair.",
+          "OnNonZero": "Stop", "StopMessage": "The boot files were not rebuilt correctly. Read the output before doing anything else.",
+          "ExitCodes": {
+            "3": { "Status": "Done", "Message": "Not approved. Nothing was changed.", "Counts": false },
+            "4": { "Status": "Warn", "Message": "Cannot be done here. See the output." }
+          } }
+      ]
+    },
+    {
+      "Id": "3", "Title": "Fix boot flags", "Destructive": true, "Phases": ["BOOT", "FULL"],
+      "Calls": [
+        { "Script": "engine\\Step-FixBootFlags.ps1", "Args": ["-Target", "{Var:Target}", "-RunDir", "{RunRoot}"],
+          "Prompts": ["ApproveFlags"], "When": ["Var:Target"], "SkipText": "No Windows to repair.",
+          "NonZeroText": "The boot flags were not fixed.",
+          "ExitCodes": {
+            "3": { "Status": "Done", "Message": "Not approved. Nothing was changed.", "Counts": false },
+            "4": { "Status": "Warn", "Message": "Cannot be done here. See the output." }
+          } }
+      ]
+    },
+    {
+      "Id": "4", "Title": "Undo a half-installed update", "Destructive": true, "Phases": ["FULL"],
+      "Calls": [
+        { "Script": "engine\\Step-RevertUpdates.ps1", "Args": ["-Target", "{Var:Target}", "-RunDir", "{RunRoot}"],
+          "Prompts": ["ApproveRevert"], "When": ["Var:Target"], "SkipText": "No Windows to repair.",
+          "NonZeroText": "The update was not undone.",
+          "ExitCodes": {
+            "3": { "Status": "Done", "Message": "Not approved. Nothing was changed.", "Counts": false },
+            "4": { "Status": "Warn", "Message": "Cannot be done here. See the output." }
+          } }
+      ]
+    },
+    {
+      "Id": "5", "Title": "Storage drivers", "Destructive": true, "Phases": ["FULL"],
+      "Calls": [
+        { "Script": "engine\\Step-StorageDrivers.ps1",
+          "Args": ["-Target", "{Var:Target}", "-RunDir", "{RunRoot}", { "When": ["Answer:DriverFolder"], "Args": ["-DriverFolder", "{Answer:DriverFolder}"] }],
+          "Ask": "StorageOptions", "Prompts": ["ApproveDrivers"], "When": ["Var:Target", "Answer:DoStorage"], "SkipText": "Skipped.",
+          "NonZeroText": "The storage drivers were not changed correctly.",
+          "ExitCodes": {
+            "3": { "Status": "Done", "Message": "Not approved. Nothing was changed.", "Counts": false },
+            "4": { "Status": "Warn", "Message": "Cannot be done here. See the output." }
+          } }
+      ]
+    },
+    {
+      "Id": "6", "Title": "System files", "Destructive": true, "Phases": ["FULL"],
+      "Calls": [
+        { "Script": "engine\\Step-SystemFiles.ps1",
+          "Args": ["-Target", "{Var:Target}", "-RunDir", "{RunRoot}",
+                   { "When": ["Answer:FilesAnyway"], "Args": ["-Anyway"] },
+                   { "When": ["Answer:RestoreHealth"], "Args": ["-RestoreHealth"] },
+                   { "When": ["Answer:Source"], "Args": ["-Source", "{Answer:Source}"] }],
+          "Ask": "FileOptions", "Prompts": ["ApproveFiles"], "When": ["Var:Target"], "SkipText": "No Windows to repair.",
+          "NonZeroText": "The system files were not repaired cleanly.",
+          "ExitCodes": {
+            "3": { "Status": "Done", "Message": "Not approved. Nothing was changed.", "Counts": false },
+            "4": { "Status": "Warn", "Message": "Cannot be done here. See the output." }
+          } }
+      ]
+    },
+    {
+      "Id": "7", "Title": "Disk check", "Destructive": true, "Phases": ["FULL"],
+      "Calls": [
+        { "Script": "engine\\Step-CheckDisk.ps1",
+          "Args": ["-Target", "{Var:Target}", "-RunDir", "{RunRoot}", { "When": ["Answer:DiskAnyway"], "Args": ["-Anyway"] }],
+          "Ask": "DiskOptions", "Prompts": ["ApproveDiskCheck"], "When": ["Var:Target"], "SkipText": "No Windows to repair.",
+          "NonZeroText": "The disk check did not finish cleanly.",
+          "ExitCodes": {
+            "3": { "Status": "Done", "Message": "Not approved. Nothing was changed.", "Counts": false },
+            "4": { "Status": "Warn", "Message": "Cannot be done here. See the output." }
+          } }
+      ]
+    },
+    {
+      "Id": "8", "Title": "Diagnose again", "Destructive": true, "Phases": ["BOOT", "FULL"],
+      "Calls": [
+        { "Script": "engine\\Step-Diagnose.ps1", "Args": ["-Target", "{Var:Target}", "-RunDir", "{RunRoot}", "-After"],
+          "When": ["Var:Target"], "SkipText": "No Windows to check.",
+          "NonZeroText": "The second check failed.",
+          "ExitCodes": { "10": { "Status": "Alert", "Message": "Problems remain. See the second report." } } }
+      ]
+    }
+  ],
+  "Results": [
+    { "Label": "Report", "Path": "{RunRoot}\\report.txt", "When": ["Var:RunDir"] },
+    { "Label": "Report after the repair", "Path": "{RunRoot}\\report-after.txt", "When": ["Exists:{RunRoot}\\report-after.txt"] },
+    { "Label": "Logs and backups", "Text": "{RunRoot}" }
+  ]
+}
