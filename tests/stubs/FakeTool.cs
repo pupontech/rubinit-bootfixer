@@ -8,6 +8,7 @@ static class FakeTool {
     static string Opt(string f) { return Has(f) ? File.ReadAllText(Path.Combine(dir, f)).Trim() : ""; }
     static void Subst(string args) { using (var p = Process.Start(new ProcessStartInfo("subst.exe", args) { UseShellExecute = false })) p.WaitForExit(); }
     static int Main(string[] a) {
+        if (a.Length == 1 && a[0] == "--warm") return 0; // New-Pc: the first start of a new copy, not logged
         var exe = Process.GetCurrentProcess().MainModule.FileName;
         name = Path.GetFileNameWithoutExtension(exe).ToLowerInvariant();
         dir = Path.GetDirectoryName(Path.GetDirectoryName(exe));

@@ -33,8 +33,14 @@ set "BF_PE=0"
 if not errorlevel 1 set "BF_PE=1"
 
 set "BF_PS=!SystemRoot!\System32\WindowsPowerShell\v1.0\powershell.exe"
-rem For tests only: pretend PowerShell is somewhere else, or missing.
-if defined BOOTFIX_TEST_PSPATH set "BF_PS=!BOOTFIX_TEST_PSPATH!"
+rem For tests only: pretend PowerShell is somewhere else, or missing. Refused in recovery
+rem and in an elevated session: there the program to run never comes from a variable.
+if not defined BOOTFIX_TEST_PSPATH goto :after_test_ps
+if "!BF_PE!"=="1" goto :test_refused
+"!SystemRoot!\System32\fltmc.exe" >nul 2>&1
+if not errorlevel 1 goto :test_refused
+set "BF_PS=!BOOTFIX_TEST_PSPATH!"
+:after_test_ps
 
 if "!BF_MODE!"=="cmd" goto :minimal
 if not exist "!BF_PS!" goto :minimal
@@ -51,6 +57,11 @@ echo  Asking for administrator rights...
 "!BF_PS!" -NoLogo -NoProfile -ExecutionPolicy Bypass -Command "Start-Process -FilePath $env:BF_SELF -ArgumentList $env:BF_PASS -Verb RunAs"
 if errorlevel 1 goto :not_elevated
 exit /b 0
+
+:test_refused
+echo  [ERROR] BOOTFIX_TEST_PSPATH is set. That test setting is refused in recovery and in
+echo          an administrator session. Clear it and start again: set BOOTFIX_TEST_PSPATH=
+exit /b 1
 
 :not_elevated
 echo.

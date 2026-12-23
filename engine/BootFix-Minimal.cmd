@@ -18,11 +18,16 @@ set "BM_ISPE=0"
 "!BM_BIN!reg.exe" query "HKLM\SYSTEM\CurrentControlSet\Control\MiniNT" >nul 2>&1
 if not errorlevel 1 set "BM_ISPE=1"
 rem For tests only: a folder with fake programs, and the letters to look at.
-if defined BOOTFIX_TEST_BIN (
-    set "BM_BIN=!BOOTFIX_TEST_BIN!\"
-    set "BM_LETTERS=!BOOTFIX_TEST_LETTERS!"
-    set "BM_ISPE=1"
-)
+rem They are refused in recovery and in an elevated session: there the programs to run
+rem must never come from an environment variable.
+if not defined BOOTFIX_TEST_BIN goto :after_test_bin
+if "!BM_ISPE!"=="1" goto :test_refused
+"!SystemRoot!\System32\fltmc.exe" >nul 2>&1
+if not errorlevel 1 goto :test_refused
+set "BM_BIN=!BOOTFIX_TEST_BIN!\"
+set "BM_LETTERS=!BOOTFIX_TEST_LETTERS!"
+set "BM_ISPE=1"
+:after_test_bin
 if not defined TEMP set "TEMP=!SystemRoot!\Temp"
 set "BM_IN=!TEMP!\bootfix-in-!RANDOM!.txt"
 set "BM_OUT=!TEMP!\bootfix-out-!RANDOM!.txt"
@@ -39,6 +44,11 @@ if "!BM_ISPE!"=="1" goto :find_windows
 echo  This version only works from the recovery command prompt, on a Windows
 echo  that is not running. In Windows or Safe Mode start BootFix.cmd instead.
 exit /b 2
+
+:test_refused
+echo  [ERROR] BOOTFIX_TEST_BIN is set. That test setting is refused in recovery and in
+echo          an administrator session. Clear it and start again: set BOOTFIX_TEST_BIN=
+exit /b 1
 
 rem ==== choose the Windows ====================================================
 :find_windows
@@ -136,8 +146,8 @@ set "BM_T=!errorlevel!"
 call :log "EXIT bcdboot !BM_T!"
 if not "!BM_T!"=="0" goto :bcdboot_failed
 if not defined BM_BOOTSECT goto :boot_verify
-call :log "RUN bootsect /nt60 !BM_S!: /mbr"
-"!BM_BIN!bootsect.exe" /nt60 !BM_S!: /mbr
+call :log "RUN !BM_BOOTSECT! /nt60 !BM_S!: /mbr"
+"!BM_BOOTSECT!" /nt60 !BM_S!: /mbr
 set "BM_T=!errorlevel!"
 call :log "EXIT bootsect !BM_T!"
 if not "!BM_T!"=="0" goto :bootsect_failed
@@ -382,16 +392,20 @@ echo  Reading the disk layout. This expects English diskpart text.
 >"!BM_IN!" echo select volume !BM_W!
 >>"!BM_IN!" echo list disk
 >>"!BM_IN!" echo detail disk
+rem BM_WHY is set before each test: in a .cmd file, set clears errorlevel.
+set "BM_WHY=diskpart exit non-zero for the disk query"
 "!BM_BIN!diskpart.exe" /s "!BM_IN!" >"!BM_OUT!" 2>&1
-if errorlevel 1 goto :osp_manual
+if errorlevel 1 goto :osp_log
 set "BM_ID="
 rem "* Disk 0  Online ..." marks the selected disk. The first star is that line.
 for /f "usebackq tokens=1-3" %%a in ("!BM_OUT!") do if "%%a"=="*" if "%%b"=="Disk" if not defined BM_DISK set "BM_DISK=%%c"
 rem "Disk ID: {GUID}" is a GPT disk, "Disk ID: 1A2B3C4D" an MBR disk.
 for /f "usebackq tokens=1* delims=:" %%a in ("!BM_OUT!") do if "%%a"=="Disk ID" set "BM_ID=%%b"
+set "BM_WHY=disk number not read"
 call :is_number BM_DISK
-if errorlevel 1 goto :osp_manual
-if not defined BM_ID goto :osp_manual
+if errorlevel 1 goto :osp_log
+set "BM_WHY=Disk ID not read"
+if not defined BM_ID goto :osp_log
 set "BM_ID=!BM_ID: =!"
 set "BM_STYLE=MBR"
 if "!BM_ID:~0,1!"=="{" set "BM_STYLE=GPT"
@@ -400,8 +414,9 @@ if "!BM_FW!!BM_STYLE!"=="BIOSGPT" goto :osp_mismatch
 
 >"!BM_IN!" echo select disk !BM_DISK!
 >>"!BM_IN!" echo list partition
+set "BM_WHY=partition list failed"
 "!BM_BIN!diskpart.exe" /s "!BM_IN!" >"!BM_OUT!" 2>&1
-if errorlevel 1 goto :osp_manual
+if errorlevel 1 goto :osp_log
 set "BM_PLIST="
 for /f "usebackq tokens=1-3" %%a in ("!BM_OUT!") do (
     if "%%a"=="Partition" if not "%%b"=="###" set "BM_PLIST=!BM_PLIST! %%b"
@@ -411,6 +426,12 @@ set "BM_MATCHES=0"
 for %%P in (!BM_PLIST!) do call :check_partition %%P
 if "!BM_MATCHES!"=="1" goto :osp_letter
 echo  Found !BM_MATCHES! possible system partitions on disk !BM_DISK!, expected 1.
+set "BM_WHY=!BM_MATCHES! matches for a system partition on disk !BM_DISK!, expected 1"
+
+:osp_log
+rem Keep why the automatic search gave up, with the last diskpart output.
+call :log "FALLBACK to the manual list: !BM_WHY!"
+if exist "!BM_OUT!" type "!BM_OUT!" >>"!BM_LOG!" 2>nul
 
 :osp_manual
 echo.
@@ -425,6 +446,15 @@ call :is_number BM_ANS
 if errorlevel 1 goto :osp_none
 set "BM_SEL1=select volume !BM_ANS!"
 set "BM_SEL2=detail volume"
+rem The same guard as the automatic search, for the disk the operator picked.
+>"!BM_IN!" echo select volume !BM_ANS!
+>>"!BM_IN!" echo detail disk
+"!BM_BIN!diskpart.exe" /s "!BM_IN!" >"!BM_OUT!" 2>&1
+call :read_disk_style
+call :log "Manual pick: volume !BM_ANS!, disk style [!BM_STYLE!], firmware !BM_FW!"
+if "!BM_FW!!BM_STYLE!"=="UEFIMBR" goto :osp_mismatch
+if "!BM_FW!!BM_STYLE!"=="BIOSGPT" goto :osp_mismatch
+if not defined BM_STYLE echo  NOTE: it could not be checked that this disk matches !BM_FW! mode ^(GPT for UEFI, MBR for BIOS^).
 >"!BM_IN!" echo select volume !BM_ANS!
 >>"!BM_IN!" echo list volume
 "!BM_BIN!diskpart.exe" /s "!BM_IN!" >"!BM_OUT!" 2>&1
@@ -463,7 +493,7 @@ rem %1 = partition number on disk BM_DISK. GPT: the EFI type. MBR: active.
 >>"!BM_IN!" echo select partition %1
 >>"!BM_IN!" echo detail partition
 "!BM_BIN!diskpart.exe" /s "!BM_IN!" >"!BM_OUT!" 2>&1
-if errorlevel 1 exit /b 0
+if errorlevel 1 goto :check_partition_failed
 set "BM_ISSYS="
 for /f "usebackq tokens=1* delims=:" %%a in ("!BM_OUT!") do (
     set "BM_K=%%a"
@@ -483,6 +513,41 @@ set "BM_SEL1=select disk !BM_DISK!"
 set "BM_SEL2=select partition %1"
 call :read_star_letter
 set "BM_HAVE=!BM_STAR!"
+exit /b 0
+:check_partition_failed
+call :log "diskpart exit non-zero for partition %1 on disk !BM_DISK!"
+if exist "!BM_OUT!" type "!BM_OUT!" >>"!BM_LOG!" 2>nul
+exit /b 0
+
+:read_disk_style
+rem GPT or MBR from the last "detail disk" output, by the shape of the disk ID and not by
+rem its translated label: "<label>: {GUID}" is GPT, "<label>: 1A2B3C4D" is MBR. A GUID
+rem anywhere wins, so a computer name of eight hex digits cannot pass for an MBR disk.
+set "BM_STYLE="
+set "BM_PASS=GPT"
+for /f "usebackq tokens=1* delims=:" %%a in ("!BM_OUT!") do (
+    set "BM_V=%%b"
+    if defined BM_V if not defined BM_STYLE call :style_of
+)
+if defined BM_STYLE exit /b 0
+set "BM_PASS=MBR"
+for /f "usebackq tokens=1* delims=:" %%a in ("!BM_OUT!") do (
+    set "BM_V=%%b"
+    if defined BM_V if not defined BM_STYLE call :style_of
+)
+exit /b 0
+
+:style_of
+set "BM_V=!BM_V: =!"
+if not defined BM_V exit /b 0
+if "!BM_PASS!"=="MBR" goto :style_mbr
+if "!BM_V:~0,1!"=="{" if "!BM_V:~37,1!"=="}" if "!BM_V:~38,1!"=="" set "BM_STYLE=GPT"
+exit /b 0
+:style_mbr
+if "!BM_V:~7,1!"=="" exit /b 0
+if not "!BM_V:~8,1!"=="" exit /b 0
+for /f "delims=0123456789ABCDEFabcdef" %%Z in ("!BM_V!") do exit /b 0
+set "BM_STYLE=MBR"
 exit /b 0
 
 :read_star_letter

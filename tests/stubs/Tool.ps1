@@ -59,7 +59,14 @@ switch ($Tool) {
             return (Out-Result 0 ([IO.File]::ReadAllLines($bcd)))
         }
         $i = [Array]::IndexOf($Arguments, '/deletevalue')
-        if ($i -ge 0) { [IO.File]::WriteAllLines($bcd, [string[]]@([IO.File]::ReadAllLines($bcd) | Where-Object { $_ -notmatch ('^' + $Arguments[$i + 2] + '\s') })) }
+        if ($i -ge 0) {
+            # Only from the named entry, as the real one does.
+            $id = ''
+            [IO.File]::WriteAllLines($bcd, [string[]]@(foreach ($l in [IO.File]::ReadAllLines($bcd)) {
+                        if ($l -match '^(identifier|Bezeichner)\s+(\S+)') { $id = $Matches[2] }
+                        if ($id -ne $Arguments[$i + 1] -or $l -notmatch ('^' + $Arguments[$i + 2] + '\s')) { $l }
+                    }))
+        }
         $i = [Array]::IndexOf($Arguments, '/default')
         if ($i -ge 0) { [IO.File]::WriteAllLines($bcd, [string[]]@([IO.File]::ReadAllLines($bcd) | ForEach-Object { $_ -replace '^(default\s+)\{.*$', ('${1}' + $Arguments[$i + 1]) })) }
         return (Out-Result 0 'The operation completed successfully.')

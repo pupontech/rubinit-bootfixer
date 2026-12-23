@@ -85,7 +85,8 @@ Each run writes to `BootFix\<date-time>\` on the Windows drive. If that drive is
 fall back to `BootFix-runs\<date-time>\` next to `BootFix.cmd`, or `%TEMP%\BootFix\`.
 
 Key files to attach if something fails:
-- `diagnose.log`, `rebuild.log`, `flags.log`, `revert.log`, `drivers.log`, `system.log`, `chkdsk.log`:
+- `diagnose.log`, `diagnose-after.log`, `rebuild-boot.log`, `fix-boot-flags.log`, `revert-updates.log`,
+  `storage-drivers.log`, `system-files.log`, `check-disk.log`:
   per-step transcript with environment details (PS version, OS build, UI culture, code pages, drive
   scan), every external command, resolved exe path, stdout/stderr, exit code, duration, and full
   exception stack on failure.
@@ -149,4 +150,8 @@ disks (`Test-Cmd.ps1` temporarily maps spare drive letters with `subst`).
 ## Credit
 
 Inspired by [eltonaguiar/BOOTFIXPREMIUM_GITHUB](https://github.com/eltonaguiar/BOOTFIXPREMIUM_GITHUB),
-rebuilt from scratch as a cleaner, better-slopped version with no code kept from it.
+rebuilt from scratch with no code kept from it.
+
+## License
+
+Apache License 2.0. See [LICENSE](LICENSE).

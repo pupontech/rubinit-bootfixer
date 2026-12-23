@@ -208,6 +208,10 @@ try {
     }
     $d = New-Scenario { . $noBcd; $f.Fail = @('bcdboot*') }; $r = Invoke-Step Step-RebuildBoot.ps1 $d -Answers 'REBUILD'
     Check ($r.Code -eq 2 -and (Test-LetterBalance $r.Calls) -and [IO.File]::ReadAllText("$d\S\EFI\Microsoft\Boot\BCD") -eq 'old') 'bcdboot fails: exit 2, old store back in place, letter removed'
+    $d = New-Scenario { . $noBcd; $f.Protected = $true }; $r = Invoke-Step Step-RebuildBoot.ps1 $d
+    Check ($r.Asked -eq 1 -and $r.Text -match 'BitLocker protects W:\..*recovery key' -and @($r.Calls -match '^manage-bde').Count -eq 1) 'BitLocker on: the rebuild confirmation says so'
+    $d = New-Scenario $noBcd; $r = Invoke-Step Step-RebuildBoot.ps1 $d
+    Check ($r.Asked -eq 1 -and $r.Text -notmatch 'BitLocker') 'BitLocker off: no BitLocker note'
     $d = New-Scenario; $r = Invoke-Step Step-RebuildBoot.ps1 $d
     Check ($r.Code -eq 0 -and $r.Asked -eq 0 -and @(Get-Changing $r.Calls).Count -eq 0) 'healthy PC: not needed, no question'
     $d = New-Scenario; $r = Invoke-Step Step-RebuildBoot.ps1 $d -More '-Anyway' -Answers 'REBUILD'
@@ -231,6 +235,21 @@ try {
     Check ($r.Code -eq 0 -and ((Get-Changing $r.Calls) -join '|') -eq ($st + "/default $WIN|" + $st + "/deletevalue $WIN safeboot|" + $st + "/deletevalue $WIN safebootalternateshell")) 'WinRE default and safeboot: both fixed on the Windows entry, verified'
     $d = New-Scenario; $r = Invoke-Step Step-FixBootFlags.ps1 $d
     Check ($r.Code -eq 0 -and $r.Asked -eq 0 -and @(Get-Changing $r.Calls).Count -eq 0) 'no flags: not needed'
+
+    # The default starts another Windows (V:); the target's own entry is not the default.
+    $own = '{44444444-4444-4444-4444-444444444444}'
+    $ownEntry = @('', 'Windows Boot Loader', '-------------------', ('identifier              ' + $own), 'device                  partition=W:', 'path                    \Windows\system32\winload.efi', 'description             Windows 11', 'osdevice                partition=W:')
+    $flag = 'safeboot                Minimal'
+    foreach ($extra in @(($ownEntry + $flag), (@($flag) + $ownEntry + $flag))) {
+        $d = New-Scenario -Bcd (Get-BcdText -Device 'partition=V:' -Extra $extra); $r = Invoke-Step Step-FixBootFlags.ps1 $d -Answers 'CHANGE'
+        Check ($r.Code -eq 0 -and ((Get-Changing $r.Calls) -join '|') -eq ($st + "/deletevalue $own safeboot")) ('default is another Windows: the flag is removed from the target''s entry only, verified' + $(if ($r.Code) { $r.Text } else { '' }))
+    }
+    foreach ($extra in @((, $flag), (@($flag) + $ownEntry))) {
+        $d = New-Scenario -Bcd (Get-BcdText -Device 'partition=V:' -Extra $extra); $r = Invoke-Step Step-FixBootFlags.ps1 $d
+        Check ($r.Code -eq 0 -and $r.Asked -eq 0 -and @(Get-Changing $r.Calls).Count -eq 0) 'flag only on the other Windows'' entry: not needed'
+        $r = Invoke-Step Step-Diagnose.ps1 $d
+        Check ($r.Ids -contains 'BCD_DEFAULT_OTHER_WINDOWS' -and @($r.Ids -like 'BCD_SAFEBOOT*').Count -eq 0) 'flag only on the other Windows'' entry: no Safe Mode finding'
+    }
 
     Write-Host 'Servicing, storage, files, disk'
     $pend = { [IO.File]::WriteAllText("$dir\W\Windows\WinSxS\pending.xml", 'x') }

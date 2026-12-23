@@ -461,6 +461,48 @@ function Update-HeaderButtons {
     $ui.BtnOpenLog.IsEnabled = [bool]($script:LogPath -and (Test-Path -LiteralPath $script:LogPath))
 }
 
+# Stock WinPE has no file associations for text files and no explorer.exe. Neither opener throws.
+function Test-ShellOpen {
+    param([string]$Extension)
+    try {
+        # A program the operator picked with "Open with" counts as an association.
+        $choice = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\' + $Extension + '\UserChoice')
+        if ($choice) { $choice.Close(); return $true }
+        $key = [Microsoft.Win32.Registry]::ClassesRoot.OpenSubKey($Extension)
+        if (-not $key) { return $false }
+        $progId = [string]$key.GetValue('')
+        $key.Close()
+        if (-not $progId) { return $false }
+        $cmd = [Microsoft.Win32.Registry]::ClassesRoot.OpenSubKey($progId + '\shell\open\command')
+        if (-not $cmd) { return $false }
+        $cmd.Close()
+        return $true
+    } catch { return $false }
+}
+
+function Open-ResultFile {
+    param([string]$Path)
+    try {
+        $ext = [IO.Path]::GetExtension($Path).ToLowerInvariant()
+        if (@('.txt', '.log', '.json') -notcontains $ext -or (Test-ShellOpen $ext)) {
+            try { Start-Process -FilePath $Path -ErrorAction Stop; return } catch { }
+        }
+        Start-Process -FilePath (Join-Path ([Environment]::SystemDirectory) 'notepad.exe') -ArgumentList ('"' + $Path + '"') -ErrorAction Stop
+    } catch { try { Add-ConsoleNote ('Could not open the file: ' + $Path) } catch { } }
+}
+
+function Open-RunFolder {
+    param([string]$Path)
+    try {
+        $explorer = Join-Path $env:SystemRoot 'explorer.exe'
+        if (Test-Path -LiteralPath $explorer) {
+            Start-Process -FilePath $explorer -ArgumentList ('"' + $Path + '"') -ErrorAction Stop
+            return
+        }
+    } catch { }
+    try { Add-ConsoleNote ('No file browser here. Run folder: ' + $Path) } catch { }
+}
+
 function Show-RunSummary {
     # What the run's own files say (steps.json "Results" + the optional Summary hook). Read-only.
     param($Sess)
@@ -477,7 +519,7 @@ function Show-RunSummary {
             $btn.Content = 'Open'; $btn.Tag = $it.Path; Set-ButtonStyle $btn 'Secondary'
             $btn.Padding = New-Object System.Windows.Thickness(10, 3, 10, 3); $btn.Margin = New-Object System.Windows.Thickness(8, 0, 0, 0)
             [System.Windows.Controls.DockPanel]::SetDock($btn, 'Right')
-            $btn.add_Click({ param($s, $e) try { Start-Process -FilePath ([string]$s.Tag) } catch { } })
+            $btn.add_Click({ param($s, $e) Open-ResultFile ([string]$s.Tag) })
             [void]$row.Children.Add($btn)
         }
         $lbl = New-Object System.Windows.Controls.TextBlock
@@ -742,7 +784,7 @@ $ui.BtnNewRun.add_Click({
         $ui.RunText.Text = ''
         Set-PreviewMode (Get-SelectedMode); Update-HeaderButtons; Show-Panel 'Start'
     })
-$ui.BtnOpenRun.add_Click({ if ($script:Session -and $script:Session.RunRoot) { Start-Process -FilePath 'explorer.exe' -ArgumentList ('"' + $script:Session.RunRoot + '"') } })
+$ui.BtnOpenRun.add_Click({ if ($script:Session -and $script:Session.RunRoot) { Open-RunFolder ([string]$script:Session.RunRoot) } })
 $ui.BtnOpenLog.add_Click({ if ($script:LogPath -and (Test-Path -LiteralPath $script:LogPath)) { Start-Process -FilePath 'notepad.exe' -ArgumentList ('"' + $script:LogPath + '"') } })
 $ui.BtnCopy.add_Click({ try { [System.Windows.Clipboard]::SetText($ui.ConsoleBox.Text) } catch { } })
 
@@ -774,8 +816,12 @@ $win.add_Closing({
         param($s, $e)
         if ($script:Child -and -not $script:Child.Finished) {
             if ($script:CloseLock) {
-                [void][System.Windows.MessageBox]::Show([string](Get-GuiProp $script:Tool 'LockedText' 'A change is in progress. Wait for this step to finish.'), $script:ToolTitle, 'OK', 'Warning')
-                $e.Cancel = $true
+                # The way out when a step hangs, on a failing disk for example. No is the default.
+                $locked = [string](Get-GuiProp $script:Tool 'LockedText' 'A change is in progress. Wait for this step to finish.')
+                $force = [System.Windows.MessageBox]::Show(($locked + "`n`nStop the step and close anyway? Choose No unless it is stuck."), $script:ToolTitle, 'YesNo', 'Warning', 'No')
+                if ($force -ne 'Yes') { $e.Cancel = $true; return }
+                Add-ConsoleNote 'The operator stopped a running step and closed the window.'
+                Stop-GuiChild $script:Child
                 return
             }
             # A program the operator is driving is left open when the window closes ("KeepChildrenOnClose").

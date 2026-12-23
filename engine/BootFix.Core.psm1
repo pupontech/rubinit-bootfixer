@@ -47,6 +47,11 @@ function Initialize-BFCore {
     $script:StubDir = [string]$env:BOOTFIX_TOOL_STUB
     $script:Fixture = $null
     if ($script:StubDir) {
+        # Test runs need no administrator rights. An elevated process (recovery included) must never
+        # take its programs from an environment variable, and must not fall through to the real ones.
+        if (([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+            throw 'BOOTFIX_TOOL_STUB is set in an administrator session. That test setting is refused here; clear the variable and start again.'
+        }
         # Fails closed: a half-made stub folder must never fall through to the real programs.
         foreach ($f in 'Tool.ps1', 'fixture.json') {
             if (-not (Test-Path -LiteralPath (Join-BFPath $script:StubDir $f))) { throw ('BOOTFIX_TOOL_STUB is set but ' + $f + ' is missing in ' + $script:StubDir) }
@@ -711,6 +716,19 @@ function Find-BFWindowsEntry {
     return $null
 }
 
+function Get-BFFlagsEntry {
+    # The entry whose Safe Mode flags belong to the target, for the findings and for step 3: the
+    # default; if that starts recovery, the one step 3 makes the default; if it starts another
+    # Windows, the target's own, or none, because the other install's flags are left alone.
+    param($Context)
+    $d = $Context.Bcd.Default
+    if (Test-BFRamdiskEntry $d) { return (Find-BFWindowsEntry $Context) }
+    if ((Get-BFElement $d 'device') -notmatch '^(partition|vhd|file|locate)=' -or (Get-BFElement $d 'osdevice') -notmatch '^partition=([A-Za-z]):$' -or $Matches[1] -eq $Context.Target) { return $d }
+    $e = Find-BFWindowsEntry $Context
+    if ((Get-BFElement $e 'osdevice') -eq ('partition=' + $Context.Target + ':')) { return $e }
+    return $null
+}
+
 # =========================================================================================
 # Findings
 # =========================================================================================
@@ -762,9 +780,8 @@ function Get-BFBootFindings {
     if ($bcd.State -eq 'Unreadable') { New-BFFinding 'BCD_UNREADABLE' 'Error' 'The boot configuration (BCD) is there but cannot be read.' $bcd.Path '2'; return }
     $d = $bcd.Default
     if (-not $d) { New-BFFinding 'BCD_DEFAULT_MISSING' 'Error' 'The boot configuration has no usable default entry.' ('default=' + $bcd.DefaultId) '2'; return }
-    $entry = $d
+    $entry = Get-BFFlagsEntry $Context
     if (Test-BFRamdiskEntry $d) {
-        $entry = Find-BFWindowsEntry $Context
         New-BFFinding 'BCD_DEFAULT_IS_WINRE' 'Error' 'The PC starts the recovery environment instead of Windows, because recovery is the default boot entry.' ($d.Id + ' ' + (Get-BFElement $d 'device')) $(if ($entry) { '3' } else { '2' })
         if (-not $entry) { return }
     } else {
@@ -886,6 +903,13 @@ function Get-BFBootLogFindings {
     if ($failed.Count -gt $disk.Count) { New-BFFinding 'BOOTLOG_DRIVERS' 'Info' ('The last boot log lists ' + $failed.Count + ' drivers that did not load. Most of them are harmless.') ((@($failed | Select-Object -First 10)) -join '; ') }
 }
 
+function Test-BFBitLockerOn {
+    # Exit 0 = protection on, in every language.
+    param($Context)
+    $r = Invoke-BFTool -Tool 'manage-bde' -Arguments @('-status', ($Context.Target + ':'), '-ProtectionAsErrorLevel')
+    return ($r.Found -and $r.ExitCode -eq 0)
+}
+
 function Get-BFVolumeFindings {
     param($Context)
     $w = $Context.Target + ':'
@@ -894,9 +918,7 @@ function Get-BFVolumeFindings {
     if ($t -match 'is NOT Dirty') { }
     elseif ($t -match 'is Dirty') { New-BFFinding 'VOLUME_DIRTY' 'Warning' ('Windows has marked ' + $w + ' for a disk check.') $w '7' }
     else { New-BFFinding 'VOLUME_NOT_CHECKED' 'Info' ('It could not be read whether ' + $w + ' is marked for a disk check.') }
-    # Exit 0 = protection on, in every language.
-    $r = Invoke-BFTool -Tool 'manage-bde' -Arguments @('-status', $w, '-ProtectionAsErrorLevel')
-    if ($r.Found -and $r.ExitCode -eq 0) { New-BFFinding 'BITLOCKER_ON' 'Info' ('BitLocker protects ' + $w + '. After a boot repair Windows can ask for the recovery key, so have it at hand.') $w }
+    if (Test-BFBitLockerOn $Context) { New-BFFinding 'BITLOCKER_ON' 'Info' ('BitLocker protects ' + $w + '. After a boot repair Windows can ask for the recovery key, so have it at hand.') $w }
 }
 
 function Get-BFLockedFindings {
@@ -1018,6 +1040,7 @@ function New-BFRebuildPlan {
     $act += New-BFAction Tool -Tool 'bcdboot' -Arguments @(($w + ':\Windows'), '/s', ($s + ':'), '/f', $Context.Firmware)
     $notes = @($mine | ForEach-Object { 'Reason: ' + $_.Title })
     $notes += 'This recreates the start entry of this Windows. Custom settings on the old entry are not kept.'
+    if (Test-BFBitLockerOn $Context) { $notes += 'BitLocker protects ' + $w + ':. After this change Windows can ask for the recovery key at the next start; have it at hand.' }
     if ($Context.Firmware -eq 'BIOS') {
         if (Find-BFTool 'bootsect') { $act += New-BFAction Tool -Tool 'bootsect' -Arguments @('/nt60', ($s + ':'), '/mbr') }
         else { $notes += 'bootsect.exe is not available here, so the boot code in the MBR is not rewritten. If the PC still does not start, run bootsect /nt60 <drive>: /mbr from Windows install media.' }
@@ -1041,9 +1064,8 @@ function New-BFFlagsPlan {
     if ($block) { return (New-BFPlan 'Blocked' $block) }
     $mine = @($found | Where-Object { $_.RepairStep -eq '3' })
     if ($mine.Count -eq 0) { return (New-BFPlan 'NotNeeded' 'No Safe Mode flag is set and recovery is not the default. Nothing to change.') }
-    $b = $Context.Bcd; $act = @(Get-BFBackupActions $Context); $entry = $b.Default
-    if (Test-BFRamdiskEntry $entry) {
-        $entry = Find-BFWindowsEntry $Context
+    $b = $Context.Bcd; $act = @(Get-BFBackupActions $Context); $entry = Get-BFFlagsEntry $Context
+    if (Test-BFRamdiskEntry $b.Default) {
         $act += New-BFAction Tool -Tool 'bcdedit' -Arguments ($b.StoreArgs + @('/default', $entry.Id))
     }
     foreach ($e in 'safeboot', 'safebootalternateshell') {

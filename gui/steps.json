@@ -5,7 +5,7 @@
     "Title": "Rubinit BootFixer",
     "RequireAdmin": true,
     "RunRootBase": "",
-    "VersionFile": "",
+    "VersionFile": "VERSION",
     "Footer": "BitLocker keys: never type one here. Unlock a drive yourself in a command prompt.",
     "DoneText": "Finished.",
     "LockedText": "A step that can change this PC is running. Closing now can leave it half changed. Wait for this step to finish."

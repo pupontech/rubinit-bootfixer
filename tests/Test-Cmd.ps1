@@ -22,13 +22,25 @@ $free = @('W', 'V', 'U', 'T', 'Y', 'Z' | Where-Object { $used -notcontains $_ })
 if ($free.Count -lt 2) { throw 'Two free drive letters out of T-Z are needed.' }
 $W = $free[0]; $V = $free[1]; $n = 0
 
+# Antivirus can refuse to start a program that was just copied ("Access is denied."). cmd then runs
+# on without it and the script under test takes another path. So every new copy is started once
+# here, until it runs.
+function Copy-Fake {
+    param([string]$To)
+    Copy-Item $fake $To
+    for ($i = 1; ; $i++) {
+        try { & $To --warm; if ($LASTEXITCODE -eq 0) { return } } catch { if ($i -ge 40) { throw } }
+        if ($i -ge 40) { throw "$To --warm: exit $LASTEXITCODE" }
+        Start-Sleep -Milliseconds 500
+    }
+}
 function New-Pc {
     # A PC with a UEFI/GPT disk; $Flags are marker files for the fake programs.
     param([hashtable]$Flags = @{}, [switch]$Second, [switch]$NoWindows, [switch]$NoBcd)
     $script:n++
     $d = Join-Path $work ('pc' + $script:n)
     foreach ($x in 'bin', 'w', 'v', 'esp\EFI\Microsoft\Boot', 'esp\Boot') { $null = New-Item -ItemType Directory (Join-Path $d $x) }
-    foreach ($x in 'reg', 'diskpart', 'bcdedit', 'bcdboot', 'attrib', 'dism', 'manage-bde', 'wpeutil', 'bootsect') { Copy-Item $fake (Join-Path $d "bin\$x.exe") }
+    foreach ($x in 'reg', 'diskpart', 'bcdedit', 'bcdboot', 'attrib', 'dism', 'manage-bde', 'wpeutil', 'bootsect') { Copy-Fake (Join-Path $d "bin\$x.exe") }
     if (-not $NoWindows) { $null = New-Item -ItemType Directory "$d\w\Windows\System32\config", "$d\w\Windows\WinSxS"; 'x' | Set-Content "$d\w\Windows\System32\config\SYSTEM" }
     if ($Second) { $null = New-Item -ItemType Directory "$d\v\Windows\System32"; 'x' | Set-Content "$d\v\Windows\System32\ntoskrnl.exe" }
     if (-not $NoBcd) { foreach ($b in 'esp\EFI\Microsoft\Boot\BCD', 'esp\Boot\BCD') { [IO.File]::WriteAllText("$d\$b", 'old'); [IO.File]::SetAttributes("$d\$b", 'Hidden,System') } }
@@ -46,11 +58,15 @@ function Invoke-Cmd {
         $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $psi.RedirectStandardInput = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
         $psi.EnvironmentVariables['BOOTFIX_TEST_BIN'] = "$Dir\bin"; $psi.EnvironmentVariables['BOOTFIX_TEST_LETTERS'] = "$W $V"
         foreach ($k in $Env.Keys) { $psi.EnvironmentVariables[$k] = $Env[$k] }
-        $p = [Diagnostics.Process]::Start($psi)
+        # .NET gives the child's input the console's encoding and writes its preamble at once. With a
+        # UTF-8 console that is a BOM, which the first set /p takes as an answer.
+        $enc = [Console]::InputEncoding
+        try { [Console]::InputEncoding = [Text.Encoding]::ASCII; $p = [Diagnostics.Process]::Start($psi) }
+        finally { [Console]::InputEncoding = $enc }
         # One answer per question, sent when the question is on screen: set /p on a pipe takes
         # everything that is waiting there.
         $err = $p.StandardError.ReadToEndAsync(); $out = ''; $seen = 0; $i = 0; $buf = New-Object char[] 4096
-        $task = $p.StandardOutput.ReadAsync($buf, 0, 4096); $end = (Get-Date).AddSeconds(60)
+        $task = $p.StandardOutput.ReadAsync($buf, 0, 4096); $end = (Get-Date).AddSeconds(180)
         while ($true) {
             if ($task.Wait(100)) {
                 if ($task.Result -eq 0) { break }
@@ -88,6 +104,13 @@ try {
     }
     $d = New-Pc @{ mbr = ''; fw = '0x1' }; $r = Invoke-Cmd $d '1', 'REPAIR', ''
     Check ((Get-Changing $r) -match "^bcdboot ${W}:\\Windows /s ([A-Z]): /f BIOS\|bootsect /nt60 \1: /mbr$") 'BIOS/MBR: active partition, bcdboot for BIOS, bootsect' ($r.Out + $r.Err)
+    # bootsect.exe only on the install media. The fake run from there logs into that folder (w).
+    $d = New-Pc @{ mbr = ''; fw = '0x1' }; Remove-Item "$d\bin\bootsect.exe"
+    $null = New-Item -ItemType Directory "$d\w\boot"; Copy-Fake "$d\w\boot\bootsect.exe"
+    $r = Invoke-Cmd $d '1', 'REPAIR', ''
+    $media = @(); if (Test-Path "$d\w\calls.log") { $media = @(Get-Content "$d\w\calls.log") }
+    $s = if ((Get-Changing $r) -match "^bcdboot ${W}:\\Windows /s ([A-Z]): /f BIOS$") { $Matches[1] } else { '?' }
+    Check ($r.Code -eq 0 -and $r.Out -match 'DONE: the boot files were rebuilt' -and $r.Out.Contains("`"${W}:\boot\bootsect.exe`" /nt60 ${s}: /mbr") -and ($media -join '|') -eq "bootsect /nt60 ${s}: /mbr") 'bootsect.exe from the install media: the printed program is the one that runs' ($r.Out + $r.Err + ($r.Calls + $media -join "`n"))
     $d = New-Pc @{ fw = '0x1' }; $r = Invoke-Cmd $d '1', 'REPAIR', ''
     Check ((Get-Changing $r) -eq '' -and $r.Out -match 'started in BIOS mode but the Windows disk is GPT' -and $r.Code -eq 2) 'firmware/disk mismatch: refused' ($r.Out + $r.Err)
     $d = New-Pc @{ badbcd = '' }; $r = Invoke-Cmd $d '1', 'REPAIR', ''
@@ -102,6 +125,8 @@ try {
         $d = New-Pc $f; $r = Invoke-Cmd $d '1', '', ''
         Check ((Get-Changing $r) -eq '' -and $r.Out -match 'No system partition was chosen') ('layout not recognised (' + @($f.Keys)[0] + '), no choice: stops') ($r.Out + $r.Err)
     }
+    $d = New-Pc @{ german = ''; fw = '0x1' }; $r = Invoke-Cmd $d '1', '2', 'REPAIR', ''
+    Check ((Get-Changing $r) -eq '' -and $r.Out -match 'started in BIOS mode but the Windows disk is GPT' -and -not $r.Leftover) 'manual pick on a mismatched disk: refused' ($r.Out + $r.Err)
     $d = New-Pc -Second; $r = Invoke-Cmd $d '2', ''
     Check ($r.Out -match "Windows: ${V}:") 'two installs: the operator picks one' ($r.Out + $r.Err)
     $d = New-Pc -NoWindows; $r = Invoke-Cmd $d ''
